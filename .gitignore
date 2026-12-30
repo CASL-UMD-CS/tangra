@@ -1,0 +1,5 @@
+# run outputs and logs stay out of the repository
+results/
+logs/
+__pycache__/
+*.pyc

@@ -1,0 +1,12 @@
+results/
+logs/
+__pycache__/
+*.pyc
+.cache/
+hf_cache/
+*.pt
+*.safetensors
+*.npy
+*.npz
+.env
+.env.*

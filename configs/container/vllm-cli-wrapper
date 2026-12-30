@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+# Template: install as $PROJ/venv-afd-026/bin/vllm with the shebang set to that venv's python (configs/container/README.md).
+# -*- coding: utf-8 -*-
+import sys
+from vllm.entrypoints.cli.main import main
+if __name__ == "__main__":
+    sys.argv[0] = "vllm"
+    sys.exit(main())

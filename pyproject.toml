@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 The Tangra Authors
+# Project metadata only. The runtime is not installed as a Python package: the launcher (tangra/launcher/lib_afd_common.sh)
+# puts tangra/afd and tangra/controller on PYTHONPATH inside the serving container, where sitecustomize.py patches vLLM /
+# afd-plugin at interpreter start, and AFD_CODEC_PATH points at tangra/codec/profiling (g_kernels.py). Installing these
+# modules into site-packages would load sitecustomize.py in every Python process, so no modules are declared below.
+# Runtime stack (see docs/SETUP.md): vLLM 0.26.0 in the Apptainer image, afd-plugin 205bd77 installed --no-deps -e.
+# The codec (tangra/codec) is part of this repository; there are no submodules.
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tangra"
+version = "0.0.0.dev0"
+description = "Tangra: compressed attention-FFN boundary transfers for AFD serving on vLLM / afd-plugin"
+license = {text = "Apache-2.0"}
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools]
+packages = []
+py-modules = []

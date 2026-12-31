@@ -107,14 +107,16 @@ apptainer exec --bind $PROJ:$PROJ $PROJ/containers/vllm-openai_v0.26.0.sif \
 
 Open `examples/afd_serve_2node.sbatch` and set the `#SBATCH` lines for your cluster. Then submit it from the repository folder. It uses one GPU per node and finds DeepSeek-V2-Lite under `$PROJ/hf_cache`.
 
-```bash
-CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
-```
-
-On RoCE, add the RoCE network profile. Set your interface and device names if they differ from the defaults in `configs/site/h1.sh`:
+Use this command if your nodes are connected by RoCE. Set your interface and device names if they differ from the defaults in `configs/site/h1.sh`:
 
 ```bash
 TANGRA_SITE_PROFILE=h1 CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
+```
+
+Use this command if your nodes are connected by InfiniBand. This release was tested on RoCE.
+
+```bash
+CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
 ```
 
 For more GPUs per node, see [docs/LAUNCH.md](docs/LAUNCH.md).
@@ -128,6 +130,8 @@ The job starts an attention server on one node and an FFN server on the other. I
 The server logs are in `results/example_<job id>/`. With `CONFIG=tangra`, the `mode_counts` lines of `tangra_attn.log` show which modes the rate controller used.
 
 ### 7. Compare with no compression
+
+On RoCE, add `TANGRA_SITE_PROFILE=h1` to this command and to every later `sbatch` command.
 
 ```bash
 CONFIG=bf16 sbatch examples/afd_serve_2node.sbatch
@@ -248,14 +252,7 @@ KEEP_RUNNING=1 CONFIG=rc_b0.25 sbatch examples/afd_serve_2node.sbatch
 
 Missing: the changing-load and trace-replay clients, and the analysis scripts.
 
-**Perplexity.** `run_h.py` measures the effect of the 6-bit codec and of weight folding on perplexity. It supports DeepSeek-MoE-16B (`deepseek`) and Qwen1.5-MoE (`qwen`). Set it up as in [tangra/codec/README.md](tangra/codec/README.md), then:
-
-```bash
-cd tangra/codec
-python3 profiling/run_h.py --model deepseek --dataset wikitext && python3 profiling/run_h.py --report
-```
-
-Missing: the perplexity script for the paper's five models and for the baselines. The measured costs that the controller uses are in `configs/controller/rc_quality_l0_v1.env`.
+**Perplexity.** The perplexity scripts are not included yet. The measured costs that the controller uses are in `configs/controller/rc_quality_l0_v1.env`.
 
 ## Supported setups
 
@@ -283,13 +280,12 @@ On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. 
 | Building `fast_hadamard_transform` runs out of memory (GPU tests only) | Build with `NVCC_THREADS=1 MAX_JOBS=1`; see [docs/EVALUATION.md](docs/EVALUATION.md) |
 | A server stops with `Stale file handle` in `triton/compiler` | Both nodes share one Triton cache. Leave `TRITON_CACHE_DIR` unset, or set it to a local disk |
 | With `CONFIG=tangra`, the server logs show a `JSONDecodeError` traceback at start-up | It comes from vLLM's usage reporting. The servers still work, so you can ignore it |
-| `datasets` fails to import (GPU tests only) | Install `"datasets<5"` |
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `tangra/codec/` | Riptide kernels, offline quality tools and GPU tests |
+| `tangra/codec/` | Riptide kernels, a transfer benchmark and GPU tests |
 | `tangra/controller/` | The rate controller |
 | `tangra/afd/` | Patches for vLLM and afd-plugin, Mixtral support and the DeepEP baseline |
 | `tangra/launcher/` | Launch helpers and the `CONFIG` presets |

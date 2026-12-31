@@ -15,12 +15,12 @@ difference does not stop the tests (only the PyTorch references themselves are c
 check at most about 1 in 10,000 symbols of the Triton kernels differed from the FP32 reference. The BF16 reference (`bf16-ref`)
 and the `fht` path rotate in BF16 and differ more, by up to 7 %. The last lines are `ALL CORE TESTS PASSED` and `G2 TESTS DONE`.
 
-They import `datasets` and `fast_hadamard_transform`, which the image does not have. Install them into a separate venv, so the
+They import `fast_hadamard_transform`, which the image does not have. Install it into a separate venv, so the
 serving venv stays as evaluated (`SIF` and `PROJ` as in `docs/SETUP.md`):
 ```bash
 V=$PROJ/venv-codec-tests
 apptainer exec --bind $PROJ:$PROJ $SIF python3 -m venv --system-site-packages $V
-apptainer exec --bind $PROJ:$PROJ $SIF $V/bin/pip install wheel datasets==4.8.5   # datasets 5 does not work with the image's huggingface_hub
+apptainer exec --bind $PROJ:$PROJ $SIF $V/bin/pip install wheel
 apptainer exec --bind $PROJ:$PROJ $SIF env CUDA_HOME=/usr/local/cuda MAX_JOBS=1 NVCC_THREADS=1 $V/bin/pip install \
     --no-build-isolation --no-deps \
     https://github.com/Dao-AILab/fast-hadamard-transform/archive/e7706faf8d1c3b9f241e36860640ad1dac644ede.tar.gz

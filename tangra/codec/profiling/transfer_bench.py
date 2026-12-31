@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The Tangra Authors
 """
-F3 transfer benchmark (replaces gpu_transfer_bench.py for Run F).
+GPU-to-GPU transfer benchmark.
 
 One packed contiguous uint8 buffer per transfer; one device-to-device operation per direction;
 round trip = GPU0 -> GPU1 then GPU1 -> GPU0. Sizes 1 KB .. 16 MB in powers of two. No codec
@@ -17,7 +17,7 @@ and also report alpha from the smallest message and beta from the >= 4 MB messag
 The interconnect is recorded from `nvidia-smi topo -m` and the P2P capability query.
 
 Usage (needs 2 visible GPUs):
-    python profiling/transfer_bench.py [--out results/codec_2026-09/13_runF_decode_regime/transfer_bench.json]
+    python profiling/transfer_bench.py [--out results/transfer_bench.json]
 """
 
 import os
@@ -163,7 +163,7 @@ def bench_nccl_cross_node(order, rank, world_size, host, port, device):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="results/codec_2026-09/13_runF_decode_regime/transfer_bench.json")
+    ap.add_argument("--out", default="results/transfer_bench.json")
     ap.add_argument("--transports", default="copy,nccl")
     ap.add_argument("--cross-node", action="store_true",
                      help="Run the nccl transport across two nodes (one GPU per process) instead of "

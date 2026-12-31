@@ -3,7 +3,7 @@
 import sys, torch
 sys.path.insert(0, "profiling")
 import g_kernels as K
-from codec_feasibility import rot_symbols, rot_quant
+from reference_codec import rot_symbols, rot_quant
 
 torch.manual_seed(0)
 dev = "cuda"

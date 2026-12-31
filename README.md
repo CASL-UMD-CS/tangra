@@ -48,6 +48,8 @@ The paper calls the three hardware setups H1, H2, and H3:
 | H2 | NVIDIA A100 | 40 GB | HDR 200 InfiniBand |
 | H3 | NVIDIA H100 | 80 GB | HDR 200 InfiniBand |
 
+The paper's results were measured with GPUDirect RDMA disabled because it was unavailable or unreliable on our clusters. On your cluster, NCCL uses it automatically when it is supported, unless you set `TANGRA_SITE_PROFILE=h3`.
+
 ## How it works
 
 <p align="center">

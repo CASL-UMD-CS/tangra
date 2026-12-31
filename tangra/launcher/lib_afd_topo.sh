@@ -96,6 +96,7 @@ afd_launch_topo() {
             export AFD_RENDEZVOUS_TIMEOUT_S=${AFD_RENDEZVOUS_TIMEOUT_S:-600}
             export AFD_GRAPH_REPLAY_LOG=1
             export AFD_CODEC_SLOT=${AFD_CODEC_SLOT:-dbo}
+            export TRITON_CACHE_DIR=\"$TRITON_CACHE\"
             $trace_env
             export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
             $NCCL_TRANSPORT_EXPORTS
@@ -126,6 +127,7 @@ s=socket.socket(); s.settimeout(3); s.connect((\\\"$NODE1_IB\\\", $afd_port))\"'
             export AFD_RENDEZVOUS_TIMEOUT_S=${AFD_RENDEZVOUS_TIMEOUT_S:-600}
             export AFD_GRAPH_REPLAY_LOG=1
             export AFD_CODEC_SLOT=${AFD_CODEC_SLOT:-dbo}
+            export TRITON_CACHE_DIR=\"$TRITON_CACHE\"
             $trace_env
             export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
             $NCCL_TRANSPORT_EXPORTS
@@ -138,10 +140,10 @@ s=socket.socket(); s.settimeout(3); s.connect((\\\"$NODE1_IB\\\", $afd_port))\"'
     " > "$attn_log" 2>&1 &
     ATTN_SRUN_PID=$!
 
-    # AFD_READY_MIN (default 8): give up after this many minutes (one stack dump then).
+    # AFD_READY_MIN (default 15, as in afd_launch_pair): give up after this many minutes (one stack dump then).
     # AFD_PYSPY_EVERY_S (default off): also dump both nodes' stacks every N s while waiting (pyspy_<label>_t<secs>/).
     READY=0
-    local limit_s=$(( ${AFD_READY_MIN:-8} * 60 )) every=${AFD_PYSPY_EVERY_S:-0} t0=$SECONDS
+    local limit_s=$(( ${AFD_READY_MIN:-15} * 60 )) every=${AFD_PYSPY_EVERY_S:-0} t0=$SECONDS
     local next=${AFD_PYSPY_EVERY_S:-0}
     while true; do
         curl -sf "http://$NODE0_IB:$http_port/health" >/dev/null 2>&1 && { READY=1; break; }
@@ -159,7 +161,7 @@ s=socket.socket(); s.settimeout(3); s.connect((\\\"$NODE1_IB\\\", $afd_port))\"'
         fi
         afd_step_wait_check
         if [ "$(( SECONDS - t0 ))" -ge "$limit_s" ]; then
-            echo "$label: not healthy after ${AFD_READY_MIN:-8} min -- dumping py-spy stacks on both nodes, then giving up"
+            echo "$label: not healthy after ${AFD_READY_MIN:-15} min -- dumping py-spy stacks on both nodes, then giving up"
             afd_pyspy_dump_all "$label"
             break
         fi

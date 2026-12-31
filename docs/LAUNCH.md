@@ -2,21 +2,30 @@
 
 ## Topology
 - **Placement:** FFN on node 1, attention on node 0, NCCL point-to-point between them.
-- **Addresses:** rendezvous and HTTP bind to each node's `ib0` address.
+- **Addresses:** rendezvous and HTTP bind to each node's `ib0` address; with the `h1` site profile (RoCE), to the address of the
+  RoCE interface.
 - **Transport:** `AFD_TRANSPORT=ib` (default) uses InfiniBand verbs; `AFD_TRANSPORT=eth` uses NCCL sockets over Ethernet
   (`NCCL_IB_DISABLE=1`).
 - **`afd_launch_pair`** (`tangra/launcher/lib_afd_common.sh`) starts one pair with 2 GPUs per role (DP1 x TP2). Other layouts
   (4A1F, 4A2F with attention DP, 4A4F) go through `afd_launch_topo` (`tangra/launcher/lib_afd_topo.sh`) with
   `AFD_{ATTN,FFN}_{DP,TP}`.
-- **Unsupported:** attention DP > 1 together with TP > 1 is rejected by the plugin.
+- **Unsupported:** DP > 1 together with TP > 1 in one role is rejected by the plugin.
 
 ## Example
-`examples/afd_serve_2node.sbatch` is a template:
+`examples/afd_serve_2node.sbatch` is a template. Submitted from the repository, it needs only `PROJ`; `TANGRA_ROOT` and the model
+(DeepSeek-V2-Lite in `$PROJ/hf_cache`) have defaults. To set them yourself:
 ```
 export TANGRA_ROOT=$PWD PROJ=/path/to/proj
 export AFD_MODEL_PATH=$PROJ/hf_cache/hub/models--deepseek-ai--DeepSeek-V2-Lite/snapshots/<rev>/ AFD_MODEL_KEY=ds_v2_lite
 CONFIG=rip88 sbatch --account=<acct> --partition=<gpu partition> examples/afd_serve_2node.sbatch
 ```
+- **Before the first `sbatch`:** `mkdir -p logs` (the script's `--output` directory; Slurm does not create it).
+- **Layout:** 2 GPUs per node by default. Set any of `AFD_{ATTN,FFN}_{DP,TP}` for another layout and match `--gres`; unset ones keep
+  the defaults DP1, TP2. One GPU per node: `AFD_ATTN_DP=1 AFD_ATTN_TP=1 AFD_FFN_DP=1 AFD_FFN_TP=1` and `--gres=gpu:1`.
+- **Ports:** `HTTP_PORT` (default 8000) and `AFD_PORT` (default 29600). Change them if another job on the same nodes uses them.
+- **Resources:** the script asks for 32 CPUs per node and sets no `--mem`. DeepSeek-V2-Lite with one GPU per node also started with
+  4 CPUs and 9 GB of host memory per node.
+- **Tested in this release:** see `README.md`, "Supported setups".
 
 ## Configs (`tangra/launcher/lib_presets.sh`, `preset_apply`)
 - `bf16`: no codec.

@@ -15,7 +15,7 @@
 |---|---|
 | `AFD_CODEC_BITS` | 0 = off (plain BF16); 8 / 6 = quantized; 16 = rotated BF16 (controller mode 0) |
 | `AFD_CODEC_BITS_FWD`, `AFD_CODEC_BITS_RET` | Per-direction widths |
-| `AFD_CODEC_DIRECTION` | `both` / `fwd` / `ret` |
+| `AFD_CODEC_DIRECTION` | `both` / `forward` / `return` |
 | `AFD_CODEC_FOLD`, `AFD_CODEC_FUSE_ATTN`, `AFD_CODEC_BM_TABLE`, `AFD_CODEC_SCRUB` | The G2c ("Riptide") configuration, as set by `tangra/launcher/lib_presets.sh` (`preset_apply rip88`). Without them (`rotq`) the codec runs as separate encode / decode kernels with the receiver-side inverse rotation; `AFD_CODEC_FOLD=1` alone gives `rotqfold` |
 | `AFD_CODEC_PATH` | Directory holding `g_kernels.py` (default `tangra/codec/profiling`) |
 | `AFD_CODEC_BASELINE` | `deepep_fp8`: DeepEP's `per_token_cast_to_fp8` / `per_token_cast_back` (`tangra/afd/third_party/deepep_math.py`) instead of Riptide inside the same codec ops and wire buffers; E4M3 values plus one fp32 scale per 128 channels per token. Directions as for Riptide (`AFD_CODEC_BITS_RET=0`: BF16 return). Needs `AFD_CODEC_ROTATE=0` and no folding, fusion, tile table or controller |
@@ -24,7 +24,7 @@
 
 Debug features (`AFD_CODEC_CHECKSUM*`, `AFD_CODEC_GDEBUG*`, `AFD_CODEC_PROBE`, `AFD_PROF`, `AFD_STEP_LOG`, `AFD_XFER_*`) are off by default.
 
-## Rate controller (reference: v4)
+## Rate controller
 - **Enable:** `AFD_RATE_CONTROLLER=1`.
 - **Modes:** 0 = rotated BF16 16/16, 1 = 8/8, 2 = 6/8 (forward 6, return 8), 3 = 6/6.
 - **Policy:** `AFD_RC_POLICY=budget` with `AFD_RC_BUDGET` (dPPL %, relative to mode 0), 0.11 in preset `tangra`, with the budget-aware tie-break `AFD_RC_TIE_BUDGET=1`.

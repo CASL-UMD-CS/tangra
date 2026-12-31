@@ -77,34 +77,41 @@ bash scripts/check.sh
 
 ### 5. Download a model
 
-We use DeepSeek-V2-Lite here.
+We use DeepSeek-V2-Lite here. The `hf` command is in the container.
 
-<!-- CHECK: run this command and correct it if needed -->
 ```bash
-HF_HOME=$PROJ/hf_cache hf download deepseek-ai/DeepSeek-V2-Lite
+apptainer exec --bind $PROJ:$PROJ $PROJ/containers/vllm-openai_v0.26.0.sif \
+    env HF_HOME=$PROJ/hf_cache hf download deepseek-ai/DeepSeek-V2-Lite
 ```
 
 ### 6. Run Tangra
 
-Open `examples/afd_serve_2node.sbatch` and set the `#SBATCH` lines for your cluster. Then submit it.
+Open `examples/afd_serve_2node.sbatch` and set the `#SBATCH` lines for your cluster. Then submit it from the repository folder. It uses two GPUs per node and finds DeepSeek-V2-Lite under `$PROJ/hf_cache`.
 
-<!-- CHECK: the example should find DeepSeek-V2-Lite under PROJ and set TANGRA_ROOT on its own -->
 ```bash
 CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
 ```
 
-On RoCE, add the RoCE network profile:
+On RoCE, add the RoCE network profile. Set your interface and device names if they differ from the defaults in `configs/site/h1.sh`:
 
-<!-- CHECK: profile name -->
 ```bash
 TANGRA_SITE_PROFILE=h1 CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
 ```
 
-The job starts an attention server on one node and an FFN server on the other. It sends one request, prints the reply and stops:
+With one GPU per node:
 
-<!-- FILL: the real last lines of a passing run, without node names or paths -->
-```text
+```bash
+export AFD_ATTN_DP=1 AFD_ATTN_TP=1 AFD_FFN_DP=1 AFD_FFN_TP=1
+CONFIG=tangra sbatch --gres=gpu:1 examples/afd_serve_2node.sbatch
 ```
+
+The job starts an attention server on one node and an FFN server on the other. It sends one request, prints the reply and stops. The reply of a test run, shortened:
+
+```text
+{"object":"text_completion", ... "text":" Paris.\nThe currency of France is the Euro.\nThe languages spoken in", ... "usage":{"prompt_tokens":5,"total_tokens":21,"completion_tokens":16, ...
+```
+
+The server logs are in `results/example_<job id>/`. With `CONFIG=tangra`, the `mode_counts` lines of `tangra_attn.log` show which modes the rate controller used.
 
 ### 7. Compare with no compression
 
@@ -145,8 +152,9 @@ To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget.
 | **Hardware in the paper** | RTX A6000 with RoCE, A100 with InfiniBand, H100 with InfiniBand |
 | **Software** | vLLM 0.26.0 container, afd-plugin at commit 205bd77, Apptainer 1.3.6 |
 | **Layouts** | One node for attention and one for FFN, with at least as many attention GPUs as FFN GPUs |
+| **Tested with this release** | DeepSeek-V2-Lite on two nodes with one RTX A6000 each and RoCE (one attention GPU, one FFN GPU), every `CONFIG` in the two tables above except `dfp8f` and `dfp8b` |
 
-<!-- FILL: one row "Tested with this release": only the hardware, model and layout that passed -->
+- The release test checked that the servers start, the replies are readable and the messages have the expected size. It did not measure speed. DeepEP-8 and DeepEP-8/8 were not tested on GPUs in this release.
 
 - On H100, set `TANGRA_SITE_PROFILE=h3`.
 - Qwen3.6-35B-A3B needs `AFD_EXTRA_ARGS="--language-model-only"`. DeepSeek-MoE-16B needs `AFD_EXTRA_ARGS="--tokenizer <its tokenizer dir>"`.
@@ -154,16 +162,15 @@ To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget.
 
 ## Troubleshooting
 
-<!-- CHECK: correct every row against what you saw -->
-
 | Problem | Fix |
 |---|---|
-| The launcher stops because there is no `ib0` interface | Your network is RoCE. Set `TANGRA_SITE_PROFILE=h1` |
-| A port is already in use | Another job on the node uses port 8000 or 29600. Set different ports in the example |
+| The job prints `Device "ib0" does not exist` and an empty `NODE0_IB=` | The node has no InfiniBand interface. On RoCE, set `TANGRA_SITE_PROFILE=h1`. The message still appears, and the line `site profile h1: addresses ...` follows it |
+| A port is already in use | Another job on the node uses port 8000 or 29600. Set `HTTP_PORT` and `AFD_PORT` to other values |
 | The job leaves no output | Run `scripts/setup.sh`, which creates the `logs/` folder, or create it yourself |
-| The container cannot find the model | A model folder outside `PROJ` must also be bound into the container |
+| The container cannot find the model | A model folder outside `PROJ` must also be in `TANGRA_BIND`; see [docs/SETUP.md](docs/SETUP.md) |
 | There is no Apptainer module on your cluster | Set `TANGRA_APPTAINER_MODULE=` (empty) |
-| Building `fast_hadamard_transform` runs out of memory (GPU tests only) | Build with `NVCC_THREADS=1 MAX_JOBS=1` |
+| Building `fast_hadamard_transform` runs out of memory (GPU tests only) | Build with `NVCC_THREADS=1 MAX_JOBS=1`; see [docs/EVALUATION.md](docs/EVALUATION.md) |
+| A server stops with `Stale file handle` in `triton/compiler` | Both nodes share one Triton cache. Leave `TRITON_CACHE_DIR` unset, or set it to a local disk |
 | `datasets` fails to import (GPU tests only) | Install `"datasets<5"` |
 
 ## Repository layout

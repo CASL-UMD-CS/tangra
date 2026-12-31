@@ -46,7 +46,7 @@ serving wrapper (`tangra/afd/codec_wrapper.py`) imports `g_kernels` from `AFD_CO
 ## Usage
 
 ```bash
-python tests/test_core.py && python tests/test_g2.py            # kernel correctness (1 GPU)
+python tests/test_core.py && python tests/test_g2.py            # kernel correctness (1 GPU; setup: docs/EVALUATION.md)
 python profiling/run_g.py --stages g0 g1 g2 g3 g4                # kernel benchmarks (1 GPU)
 python profiling/transfer_bench.py                               # transfer α/β (2 GPUs)
 python profiling/run_h.py --sanity --model qwen                  # no-quant equivalence checks

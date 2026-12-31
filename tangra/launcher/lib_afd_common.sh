@@ -25,6 +25,9 @@ MODEL_PATH=${AFD_MODEL_PATH:-$(ls -d "$HF_HOME"/hub/models--deepseek-ai--DeepSee
 # for other models, the default model here is DeepSeek-V2-Lite
 [ -z "${AFD_MODEL_PATH:-}" ] && export AFD_MODEL_KEY=${AFD_MODEL_KEY:-ds_v2_lite}
 CODEC_PATH="${TANGRA_CODEC_PATH:-$TANGRA_ROOT/tangra/codec/profiling}"   # served kernels: tangra/codec/profiling/g_kernels.py (574aff78 without its license header)
+# Triton's compiled-kernel cache: node-local. The default (~/.triton/cache) is often on a file system shared by the nodes; the two
+# servers then compile the same kernels at the same time on their first start, and one can fail with "OSError: [Errno 116] Stale file handle".
+TRITON_CACHE="${TRITON_CACHE_DIR:-/tmp/tangra_triton_cache_$(id -u)}"
 DBO_ON="--enable-dbo --dbo-decode-token-threshold 2 --dbo-prefill-token-threshold 12"
 # Capture sizes must be at most 2x apart when DBO is on: a decode batch of n tokens is padded to the
 # next size P and split at P/2; if n <= P/2 the 2nd ubatch is empty, the split is cancelled, and vLLM
@@ -91,6 +94,7 @@ afd_launch_pair() {
             export AFD_RENDEZVOUS_TIMEOUT_S=${AFD_RENDEZVOUS_TIMEOUT_S:-600}
             export AFD_GRAPH_REPLAY_LOG=1
             export AFD_CODEC_SLOT=${AFD_CODEC_SLOT:-dbo}
+            export TRITON_CACHE_DIR=\"$TRITON_CACHE\"
             $trace_env
             export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
             $NCCL_TRANSPORT_EXPORTS
@@ -119,6 +123,7 @@ s=socket.socket(); s.settimeout(3); s.connect((\\\"$NODE1_IB\\\", $afd_port))\"'
             export AFD_RENDEZVOUS_TIMEOUT_S=${AFD_RENDEZVOUS_TIMEOUT_S:-600}
             export AFD_GRAPH_REPLAY_LOG=1
             export AFD_CODEC_SLOT=${AFD_CODEC_SLOT:-dbo}
+            export TRITON_CACHE_DIR=\"$TRITON_CACHE\"
             $trace_env
             export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
             $NCCL_TRANSPORT_EXPORTS

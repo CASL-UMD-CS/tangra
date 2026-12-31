@@ -13,6 +13,7 @@ set -uo pipefail
 TANGRA_ROOT=$(cd "$(dirname "$0")/../.." && pwd); export TANGRA_ROOT
 : "${PROJ:?set PROJ}"
 export SLURM_JOB_NODELIST=""   # no allocation: the library only lists nodes
+export TANGRA_SITE_PROFILE=none   # site profiles only set network options and may need real nodes (h1)
 unset AFD_RC_QUALITY_FILE AFD_RC_QUALITY AFD_RC_TIE_BUDGET
 set +u   # the libraries are written for a non-nounset shell, as in the example sbatch (no node list here)
 # lib_afd_common.sh runs srun / scontrol at top level (node IB addresses and HCAs), meant for inside an allocation.

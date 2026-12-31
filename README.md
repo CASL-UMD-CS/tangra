@@ -171,6 +171,7 @@ To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget.
 | There is no Apptainer module on your cluster | Set `TANGRA_APPTAINER_MODULE=` (empty) |
 | Building `fast_hadamard_transform` runs out of memory (GPU tests only) | Build with `NVCC_THREADS=1 MAX_JOBS=1`; see [docs/EVALUATION.md](docs/EVALUATION.md) |
 | A server stops with `Stale file handle` in `triton/compiler` | Both nodes share one Triton cache. Leave `TRITON_CACHE_DIR` unset, or set it to a local disk |
+| With `CONFIG=tangra`, the server logs show a `JSONDecodeError` traceback at start-up | It comes from vLLM's usage reporting. The servers still work, so you can ignore it |
 | `datasets` fails to import (GPU tests only) | Install `"datasets<5"` |
 
 ## Repository layout

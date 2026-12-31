@@ -16,10 +16,13 @@ mkdir -p "$PROJ/containers" "$PROJ/hf_cache" "$ROOT/logs"
 # The download cache would go to the home directory by default. The container is unpacked in APPTAINER_TMPDIR (default /tmp):
 # use a local disk, because some network file systems reject file names in the container.
 export APPTAINER_CACHEDIR=${APPTAINER_CACHEDIR:-$PROJ/apptainer_cache}
+# Limit the memory of the packing step; its default, a quarter of the machine's memory, can exceed a login node's per-user limit.
+# (`apptainer pull` ignores this setting, so the container is made with `apptainer build`.)
+export APPTAINER_MKSQUASHFS_ARGS=${APPTAINER_MKSQUASHFS_ARGS:--mem 1G}
 mkdir -p "$APPTAINER_CACHEDIR"
 
 echo "[1/3] vLLM container"
-[ -f "$SIF" ] || apptainer pull "$SIF" docker://vllm/vllm-openai:v0.26.0
+[ -f "$SIF" ] || apptainer build "$SIF" docker://vllm/vllm-openai:v0.26.0
 
 echo "[2/3] afd-plugin"
 [ -d "$PROJ/afd-plugin/.git" ] || git clone https://github.com/vllm-project/afd-plugin.git "$PROJ/afd-plugin"

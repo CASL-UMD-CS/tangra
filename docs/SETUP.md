@@ -7,7 +7,8 @@ and 2 and creates `logs/`. Details of the image and venv: `configs/container/REA
 ## 1. Image
 ```bash
 mkdir -p $PROJ/containers
-apptainer pull $PROJ/containers/vllm-openai_v0.26.0.sif docker://vllm/vllm-openai:v0.26.0
+APPTAINER_CACHEDIR=$PROJ/apptainer_cache APPTAINER_MKSQUASHFS_ARGS="-mem 1G" apptainer build \
+    $PROJ/containers/vllm-openai_v0.26.0.sif docker://vllm/vllm-openai:v0.26.0
 ```
 The evaluated runs used the image with sha256 e9bbd8ff81ae6191c6b4c7a3a423773fecdfb42c672026d23b6136e4d74b933f.
 Versions in the image: vLLM 0.26.0, torch 2.11.0+cu130, CUDA 13.0, NCCL 2.28.9, triton 3.6.0, transformers 5.14.1.

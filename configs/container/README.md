@@ -25,6 +25,11 @@ in `$HOME`, which may be too small for the image. The image is unpacked in
 systems reject file names that contain `:`, and the pull then fails with
 `invalid argument`.
 
+If the packing step is killed (`mksquashfs command failed: exit status 137`), it
+used more memory than you are allowed. `scripts/setup.sh` limits it to 1 GB with
+`APPTAINER_MKSQUASHFS_ARGS="-mem 1G"` and `apptainer build`; `apptainer pull`
+ignores that setting.
+
 ## venv
 
 ```bash

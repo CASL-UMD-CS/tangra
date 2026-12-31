@@ -72,7 +72,7 @@ cd tangra
 
 ### 2. Choose where to install
 
-Pick a directory that both nodes can read. It needs about 60 GB for the container, its download cache and the model.
+Pick a directory that both nodes can read. It needs about 50 GB for the container, its download cache and the model.
 
 ```bash
 export PROJ=/path/to/your/project
@@ -80,7 +80,7 @@ export PROJ=/path/to/your/project
 
 ### 3. Install
 
-This script downloads the vLLM container and installs afd-plugin on top of it. Apptainer unpacks the container in `/tmp`; if that is too small, set `APPTAINER_TMPDIR` to another local disk. The separate commands are in [docs/SETUP.md](docs/SETUP.md).
+This script downloads the vLLM container and installs afd-plugin on top of it. Apptainer unpacks the container in `/tmp` and needs about 30 GB there; if that is too small, set `APPTAINER_TMPDIR` to another local disk. The separate commands are in [docs/SETUP.md](docs/SETUP.md).
 
 ```bash
 bash scripts/setup.sh
@@ -276,9 +276,10 @@ On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. 
 | The job prints `Device "ib0" does not exist` and an empty `NODE0_IB=` | The node has no InfiniBand interface. On RoCE, set `TANGRA_SITE_PROFILE=h1`. The message still appears, and the line `site profile h1: addresses ...` follows it |
 | A port is already in use | Another job on the node uses port 8000 or 29600. Set `HTTP_PORT` and `AFD_PORT` to other values |
 | The job leaves no output | Run `scripts/setup.sh`, which creates the `logs/` folder, or create it yourself |
+| `scripts/setup.sh` stops with `mksquashfs command failed: exit status 137` | The packing step ran out of memory. Run the script on a machine that allows you more memory |
 | `scripts/setup.sh` stops with `invalid argument` while it unpacks the container | Set `APPTAINER_TMPDIR` to a folder on a local disk. Some network file systems reject the container's file names |
 | The container cannot find the model | A model folder outside `PROJ` must also be in `TANGRA_BIND`; see [docs/SETUP.md](docs/SETUP.md) |
-| There is no Apptainer module on your cluster | Set `TANGRA_APPTAINER_MODULE=` (empty) |
+| The job prints `Unable to locate a modulefile for 'apptainer/1.3.6'` | You can ignore it if `apptainer` works without a module. Otherwise set `TANGRA_APPTAINER_MODULE` to your module's name. Set it to empty to hide the message |
 | Building `fast_hadamard_transform` runs out of memory (GPU tests only) | Build with `NVCC_THREADS=1 MAX_JOBS=1`; see [docs/EVALUATION.md](docs/EVALUATION.md) |
 | A server stops with `Stale file handle` in `triton/compiler` | Both nodes share one Triton cache. Leave `TRITON_CACHE_DIR` unset, or set it to a local disk |
 | With `CONFIG=tangra`, the server logs show a `JSONDecodeError` traceback at start-up | It comes from vLLM's usage reporting. The servers still work, so you can ignore it |

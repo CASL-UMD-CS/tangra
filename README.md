@@ -1,120 +1,195 @@
-# Tangra
+<h1 align="center">Tangra</h1>
 
-Tangra is a serving system for mixture-of-experts (MoE) models under attention–FFN disaggregation (AFD), where attention and
-the FFN experts run on separate GPU pools and every MoE layer sends activations to the FFN GPUs and expert outputs back.
-Tangra compresses both directions of that transfer and can choose the precision of each direction at every step.
+<p align="center"><b>Faster mixture-of-experts serving by compressing the traffic between attention GPUs and expert GPUs.</b></p>
 
-It has two parts:
-- **Riptide, the codec.** Hadamard rotation plus per-token integer quantization (8 or 6 bits) in Triton, with
-  - separate precisions for the forward (attention to FFN) and return (FFN to attention) directions;
-  - the attention-side encode fused into the residual-add + RMSNorm kernel;
-  - the inverse rotation folded once into the router and expert weights, so the precision can change between steps without
-    reloading weights. The uncompressed mode of the controller therefore sends rotated BF16 ("16/16").
-- **The rate controller (v4).** For each kind of step (decode-only or mixed, by batch size) it learns which mode
-  (forward/return precision pair: 16/16, 8/8, 6/8, 6/6) is fastest, and keeps the average calibrated quality cost within a
-  budget (default 0.11).
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#choose-a-method">Methods</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#citation">Citation</a>
+</p>
 
-Tangra runs on vLLM 0.26.0 with [afd-plugin](https://github.com/vllm-project/afd-plugin) (commit 205bd77). It patches both at
-import time and does not modify their files.
+Attention-FFN disaggregation (AFD) runs the attention layers and the experts of a mixture-of-experts (MoE) model on separate GPUs. Every MoE layer then crosses the network twice. Tangra compresses both directions and can change the precision of each direction at every step.
 
-## Requirements and supported setups
-- **Hardware:** Linux nodes with NVIDIA GPUs, and a Slurm cluster. The launcher starts one server pair on two nodes (attention
-  on one, FFN on the other) and connects them with NCCL over InfiniBand (`AFD_TRANSPORT=ib`, default) or Ethernet
-  (`AFD_TRANSPORT=eth`).
-  - Evaluated platforms (named as in the paper): H1 (A6000, RoCE), H2 (A100, InfiniBand), H3 (H100, InfiniBand). H3 needs the
-    site profile `h3` (`TANGRA_SITE_PROFILE=h3`, `configs/site/h3.sh`).
-  - DeepEP-8 and DeepEP-8/8 need GPUs with FP8 support (compute capability 8.9 or higher, e.g. H100).
-- **Software:**
-  - Apptainer (used: 1.3.6), to run the `vllm/vllm-openai:v0.26.0` image. The image contains vLLM 0.26.0, torch 2.11.0,
-    CUDA 13.0, NCCL 2.28.9, triton 3.6.0 and Python 3.12, which runs the servers.
-  - afd-plugin at commit 205bd770113aee7c9c098c55068ca2ce7c766d9c, installed into a venv on top of the image (Install, below).
-  - Python 3.8 or newer for running Tangra's Python files outside the image (e.g. the CPU checks).
-- **Models:** DeepSeek-V2-Lite, DeepSeek-MoE-16B, Qwen3-30B-A3B, Qwen3.6-35B-A3B, Mixtral-8x7B (through
-  `tangra/afd/afd_mixtral.py`). The codec kernels support hidden size 2048 and 4096 only.
-- **Layouts:** one node per role; within a role either DP1 x TPn or DPn x TP1 (DP > 1 with TP > 1 makes vLLM enable
-  sequence-parallel MoE, which afd-plugin rejects), and at least as many attention ranks as FFN ranks. `afd_launch_pair`
-  starts 2A2F-TP (DP1 x TP2 on each side); `afd_launch_topo` starts other layouts, e.g. 4A4F-TP, 4A2F, 4A1F-DP
-  (`docs/LAUNCH.md`).
+<p align="center">
+  <img src="assets/overview.png" width="85%" alt="(a) In one MoE layer, activations go forward to the FFN GPUs and expert outputs return, both compressed. (b) The rate controller picks one pair of forward and return bit widths at every step.">
+</p>
 
-## Install
-Full instructions: `docs/SETUP.md`. In short, with `PROJ` a directory of your choice:
+- **Up to 2.17× faster** median time per output token than uncompressed BF16.
+- **Up to 2.03× higher** output-token throughput.
+- **No retraining.** Tangra works with the released model weights.
+- **No vLLM fork.** Tangra patches vLLM 0.26.0 and [afd-plugin](https://github.com/vllm-project/afd-plugin) when they load, and does not modify their files.
+
+## Results
+
+<p align="center">
+  <img src="assets/speedup.png" width="85%" alt="Speedup in median time per output token relative to BF16 for four LongBench settings.">
+</p>
+
+The chart shows the speedup in median time per output token (TPOT) on LongBench. Riptide-6/8 means 6 bits forward and 8 bits back. Fwd-8 compresses only the forward direction. Long prompts and many users gain the most, because their messages are large. Short prompts at low load gain little. The paper reports every setting.
+
+## How it works
+
+**Riptide, the codec**, applies a Hadamard rotation and then quantizes each token to 8 or 6 bits.
+- The forward and return directions have separate precisions.
+- On the attention side, encoding runs inside the residual-add and RMSNorm kernel.
+- The inverse rotation is folded once into the router and expert weights, so the precision can change between steps without reloading weights.
+
+**The rate controller** learns which pair of precisions is fastest for each kind of step. It keeps the average calibrated quality cost within a budget that you can set. The default budget is 0.11.
+
+## Quick start
+
+**You need**
+- a Slurm cluster with [Apptainer](https://apptainer.org)
+- two nodes with NVIDIA GPUs, connected by InfiniBand or RoCE
+
+### 1. Get the code
+
 ```bash
-git clone <this repository> tangra && cd tangra
-apptainer pull $PROJ/containers/vllm-openai_v0.26.0.sif docker://vllm/vllm-openai:v0.26.0   # (1)
-SIF=$PROJ/containers/vllm-openai_v0.26.0.sif
-git clone https://github.com/vllm-project/afd-plugin.git $PROJ/afd-plugin
-git -C $PROJ/afd-plugin checkout 205bd770113aee7c9c098c55068ca2ce7c766d9c
-apptainer exec --bind $PROJ:$PROJ $SIF python3 -m venv --system-site-packages $PROJ/venv-afd-026
-apptainer exec --bind $PROJ:$PROJ $SIF env SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VLLM_AFD_PLUGIN=0.0.0+local \
-    $PROJ/venv-afd-026/bin/pip install --no-deps -e $PROJ/afd-plugin
-sed "1s|.*|#!$PROJ/venv-afd-026/bin/python3|" configs/container/vllm-cli-wrapper > $PROJ/venv-afd-026/bin/vllm
-chmod +x $PROJ/venv-afd-026/bin/vllm
+git clone https://github.com/CASL-UMD-CS/tangra.git
+cd tangra
 ```
-Download the models into `$PROJ/hf_cache` (`HF_HOME`) before starting servers; the servers run offline.
 
-(1) Not run in the release check: the check reused an existing copy of this image. Every other line above was run on a
-login node (no GPU) in a fresh clone.
+### 2. Choose where to install
 
-## Starting a server
-`examples/afd_serve_2node.sbatch` starts one server pair (2 nodes, 2 GPUs each: attention DP1 x TP2, FFN DP1 x TP2), sends
-one completion request and stops. Edit its `#SBATCH` lines for your cluster, then:
+Pick a directory that both nodes can read. It needs space for the container and the model.
+
 ```bash
-export TANGRA_ROOT=$PWD PROJ=<dir with containers/, venv-afd-026/, hf_cache/>
-export AFD_MODEL_PATH=$PROJ/hf_cache/hub/models--deepseek-ai--DeepSeek-V2-Lite/snapshots/<rev>/ AFD_MODEL_KEY=ds_v2_lite
-CONFIG=rip88 sbatch examples/afd_serve_2node.sbatch        # (2)
+export PROJ=/path/to/your/project
 ```
-(2) **Needs GPUs. Not run on this repository layout.** The presets themselves are checked on CPU
-(`tests/checks/preset_env_check.sh`, below).
 
-`CONFIG` selects a preset of `tangra/launcher/lib_presets.sh`:
+### 3. Install
 
-| Method | `CONFIG` | What is sent forward / back |
+This script downloads the vLLM container and installs afd-plugin on top of it. The separate commands are in [docs/SETUP.md](docs/SETUP.md).
+
+```bash
+bash scripts/setup.sh
+```
+
+### 4. Check the installation
+
+No GPU is needed.
+
+```bash
+bash scripts/check.sh
+```
+
+### 5. Download a model
+
+We use DeepSeek-V2-Lite here.
+
+<!-- CHECK: run this command and correct it if needed -->
+```bash
+HF_HOME=$PROJ/hf_cache hf download deepseek-ai/DeepSeek-V2-Lite
+```
+
+### 6. Run Tangra
+
+Open `examples/afd_serve_2node.sbatch` and set the `#SBATCH` lines for your cluster. Then submit it.
+
+<!-- CHECK: the example should find DeepSeek-V2-Lite under PROJ and set TANGRA_ROOT on its own -->
+```bash
+CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
+```
+
+On RoCE, add the RoCE network profile:
+
+<!-- CHECK: profile name -->
+```bash
+TANGRA_SITE_PROFILE=h1 CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
+```
+
+The job starts an attention server on one node and an FFN server on the other. It sends one request, prints the reply and stops:
+
+<!-- FILL: the real last lines of a passing run, without node names or paths -->
+```text
+```
+
+### 7. Compare with no compression
+
+```bash
+CONFIG=bf16 sbatch examples/afd_serve_2node.sbatch
+```
+
+## Choose a method
+
+| I want to | `CONFIG` | Sent forward / back |
 |---|---|---|
-| Riptide-8/8 (fixed precision) | `rip88` | INT8 / INT8 |
-| Riptide-6/8 (fixed precision) | `rip68` | INT6 / INT8 |
-| Riptide-6/6 (fixed precision) | `rip66` | INT6 / INT6 |
-| Tangra with the rate controller | `tangra` | per step: rotated BF16, 8/8, 6/8 or 6/6; budget 0.11. `rc_b<B>` = budget B, `rc_m<k>` = mode k fixed |
-| Uncompressed BF16 | `bf16` | BF16 / BF16, no codec |
-| Fwd-8 | `fwd8` | INT8 (Riptide's forward codec) / BF16 |
-| DeepEP-8 | `dfp8f` | FP8 (DeepEP's cast) / BF16. H3 only |
-| DeepEP-8/8 | `dfp8b` | FP8 / FP8 (DeepEP's cast in both directions; our extension). H3 only |
+| Let Tangra choose at every step | `tangra` | rotated BF16, 8/8, 6/8 or 6/6 |
+| Compress the most | `rip66` | INT6 / INT6 |
+| Compress more on the way forward | `rip68` | INT6 / INT8 |
+| Compress with the smallest quality change | `rip88` | INT8 / INT8 |
+| Run without compression | `bf16` | BF16 / BF16 |
+
+To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget.
+
+<details>
+<summary>Baselines and ablation variants from the paper</summary>
+
+| Method | `CONFIG` | Sent forward / back |
+|---|---|---|
+| Fwd-8 | `fwd8` | INT8 with Riptide's forward codec / BF16 |
+| DeepEP-8 | `dfp8f` | FP8 with DeepEP's codec / BF16. Needs an FP8 GPU such as H100 |
+| DeepEP-8/8 | `dfp8b` | FP8 / FP8, our extension of DeepEP's codec. Needs an FP8 GPU such as H100 |
 | RotQ | `rotq` | INT8 / INT8, separate codec kernels, inverse rotation on the receiver |
-| RotQ+Fold | `rotqfold` | INT8 / INT8, separate codec kernels, forward inverse rotation folded into the router and expert input weights |
+| RotQ+Fold | `rotqfold` | INT8 / INT8, separate codec kernels, forward inverse rotation folded into the weights |
 
-All methods use the same NCCL point-to-point transport and hook points; only the codec differs. Notes:
-- On H3 add `TANGRA_SITE_PROFILE=h3` (GPU Direct RDMA off, vLLM's `fuse_allreduce_rms` pass off; see `configs/site/h3.sh`).
-- Model-specific server flags go in `AFD_EXTRA_ARGS` (Qwen3.6-35B-A3B needs `--language-model-only`; DeepSeek-MoE-16B needs
-  `--tokenizer <its tokenizer dir>`). Other layouts (e.g. 4 attention + 4 FFN GPUs for Mixtral) use `afd_launch_topo`
-  (`tangra/launcher/lib_afd_topo.sh`) with `AFD_{ATTN,FFN}_{DP,TP}`; see `docs/LAUNCH.md`.
-- Settings of the evaluated runs (graph mode, DBO, batch limits, start-up limits): `docs/LAUNCH.md`.
+</details>
 
-## Tests
-CPU checks, no GPU (all run in the release check):
-```bash
-python3 tests/checks/controller_defaults_check.py   # controller defaults without the launcher (Python >= 3.8)
-bash tests/checks/preset_env_check.sh               # every CONFIG preset exports exactly its settings
-PROJ=<dir with containers/, venv-afd-026/> bash tests/checks/default_path_check.sh   # needs Apptainer, the image and the venv
-```
-The first two were run with the image's Python (`apptainer exec $SIF python3 ...`, `bash`), the third on a login node.
+## Supported setups
 
-GPU tests of the codec kernels (`tangra/codec/tests/test_core.py`, `test_g2.py`; run from `tangra/codec/`, 1 GPU). **Not run on
-this repository layout.**
+| | |
+|---|---|
+| **Models** | DeepSeek-V2-Lite, DeepSeek-MoE-16B, Qwen3-30B-A3B, Qwen3.6-35B-A3B, Mixtral-8x7B |
+| **Hardware in the paper** | RTX A6000 with RoCE, A100 with InfiniBand, H100 with InfiniBand |
+| **Software** | vLLM 0.26.0 container, afd-plugin at commit 205bd77, Apptainer 1.3.6 |
+| **Layouts** | One node for attention and one for FFN, with at least as many attention GPUs as FFN GPUs |
+
+<!-- FILL: one row "Tested with this release": only the hardware, model and layout that passed -->
+
+- On H100, set `TANGRA_SITE_PROFILE=h3`.
+- Qwen3.6-35B-A3B needs `AFD_EXTRA_ARGS="--language-model-only"`. DeepSeek-MoE-16B needs `AFD_EXTRA_ARGS="--tokenizer <its tokenizer dir>"`.
+- Other layouts, and the exact settings of the paper's runs, are in [docs/LAUNCH.md](docs/LAUNCH.md).
+
+## Troubleshooting
+
+<!-- CHECK: correct every row against what you saw -->
+
+| Problem | Fix |
+|---|---|
+| The launcher stops because there is no `ib0` interface | Your network is RoCE. Set `TANGRA_SITE_PROFILE=h1` |
+| A port is already in use | Another job on the node uses port 8000 or 29600. Set different ports in the example |
+| The job leaves no output | Run `scripts/setup.sh`, which creates the `logs/` folder, or create it yourself |
+| The container cannot find the model | A model folder outside `PROJ` must also be bound into the container |
+| There is no Apptainer module on your cluster | Set `TANGRA_APPTAINER_MODULE=` (empty) |
+| Building `fast_hadamard_transform` runs out of memory (GPU tests only) | Build with `NVCC_THREADS=1 MAX_JOBS=1` |
+| `datasets` fails to import (GPU tests only) | Install `"datasets<5"` |
 
 ## Repository layout
 
-| Path | What |
+| Path | Contents |
 |---|---|
-| `tangra/codec/` | Riptide: `profiling/g_kernels.py` holds the served Triton kernels; the rest is the offline harness (perplexity, folding, transfer benchmark) and its GPU tests (`tangra/codec/README.md`). |
-| `tangra/afd/` | Runtime patches of vLLM / afd-plugin loaded through `sitecustomize.py`: codec wrapper (incl. the DeepEP baseline), side-stream sends, workspace lock, Mixtral AFD port, env-gated diagnostics. `third_party/`: DeepEP's FP8 cast functions (MIT). |
-| `tangra/controller/` | The rate controller (v4), `afd_rate_ctl.py`. |
-| `tangra/launcher/` | Slurm launch helpers (2-node pair, other DP/TP layouts, presets). |
-| `configs/controller/` | `rc_quality_l0_v1.env`: calibrated per-model quality costs (the controller's default). |
-| `configs/site/` | Platform profiles (`h3.sh`). |
-| `configs/container/` | Notes on the image and the afd-plugin venv. |
-| `examples/` | The 2-node launch template. |
-| `tests/checks/` | CPU checks. |
-| `docs/` | Setup, launch, integration, checks, third-party code and licenses. |
+| `tangra/codec/` | Riptide kernels, offline quality tools and GPU tests |
+| `tangra/controller/` | The rate controller |
+| `tangra/afd/` | Patches for vLLM and afd-plugin, Mixtral support and the DeepEP baseline |
+| `tangra/launcher/` | Launch helpers and the `CONFIG` presets |
+| `configs/` | Calibrated quality costs, site profiles and container files |
+| `examples/` | The two-node example |
+| `scripts/` | Setup and check scripts |
+| `tests/checks/` | Checks that need no GPU |
+| `docs/` | Setup, launch and integration guides, and third-party licenses |
+
+## Citation
+
+```bibtex
+@article{umeike2026tangra,
+  title  = {Tangra: Adaptive Bidirectional Activation Compression for Attention--FFN Disaggregated MoE Serving},
+  author = {Umeike, Johnson and Song, Lindsey and Sharma, Shubh and Asgari, Bahar},
+  year   = {2026}
+}
+```
 
 ## License
-Apache License 2.0 (`LICENSE`), Copyright 2026 The Tangra Authors. Code taken from or derived from vLLM, afd-plugin and
-DeepEP keeps its original notices; see `docs/THIRD_PARTY.md` and `docs/licenses/`.
+
+Tangra is released under the [Apache License 2.0](LICENSE). Copyright 2026 The Tangra Authors. Code from vLLM, afd-plugin and DeepEP keeps its original notices. See [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).

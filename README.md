@@ -1,22 +1,31 @@
 <h1 align="center">Tangra</h1>
 
-<p align="center"><b>Faster mixture-of-experts serving by compressing the traffic between attention GPUs and expert GPUs.</b></p>
+<p align="center"><b>Faster mixture-of-experts serving via adaptive bidirectional compression between attention and FFN GPU pools.</b></p>
+
+<p align="center">Johnson Umeike, Lindsey Song, Shubh Sharma, Bahar Asgari</p>
 
 <p align="center">
-  <a href="#try-the-codec-on-one-gpu">Demo</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#results">Results</a> ·
-  <a href="#choose-a-method">Methods</a> ·
-  <a href="#main-options">Options</a> ·
-  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#results">Results</a> |
+  <a href="#how-it-works">How it works</a> |
+  <a href="#demo">Demo</a> |
+  <a href="#quick-start">Quick start</a> |
+  <a href="#options">Options</a> |
+  <a href="#troubleshooting">Troubleshooting</a> |
   <a href="#citation">Citation</a>
 </p>
 
-Attention-FFN disaggregation (AFD) runs the attention layers and the experts of a mixture-of-experts (MoE) model on separate GPUs. Every MoE layer then crosses the network twice. Tangra compresses both directions and can change the precision of each direction at every step.
+Attention–FFN disaggregation (AFD) places the attention layers and feed-forward experts of a mixture-of-experts (MoE) model on separate GPU pools. As a result, every MoE layer crosses the network twice. Tangra compresses both directions and can adjust each direction's precision per step.
+
+Tangra has two components:
+
+- **Riptide**, a bidirectional codec that compresses both forward and return transfers using one rotated format and one set of folded weights.
+- **Rate controller**, a CPU-side controller on the attention node that picks the fastest precision mode per step within a quality budget.
 
 <p align="center">
-  <img src="assets/overview.png" width="85%" alt="(a) In one MoE layer, activations go forward to the FFN GPUs and expert outputs return, both compressed. (b) The rate controller picks one pair of forward and return bit widths at every step.">
+  <img src="assets/riptide.gif" width="100%" alt="Animation of one token in one MoE layer. The attention GPU rotates the activation, quantizes it to 6 bits and sends it. The FFN GPU runs the experts on the rotated values and returns their output at 8 bits. The attention GPU rotates the output back and adds the residual.">
 </p>
+
+The animation traces one token through a single MoE layer at 6 bits forward and 8 bits return, using a synthetic 16-value example. Reported byte counts correspond to Mixtral-8x7B (hidden size 4,096).
 
 - **Up to 2.17× faster** median time per output token than uncompressed BF16.
 - **Up to 2.03× higher** output-token throughput.
@@ -29,39 +38,61 @@ Attention-FFN disaggregation (AFD) runs the attention layers and the experts of 
   <img src="assets/speedup.png" width="85%" alt="Speedup in median time per output token relative to BF16 for four LongBench settings.">
 </p>
 
-The chart shows the speedup in median time per output token (TPOT) on LongBench. Riptide-6/8 means 6 bits forward and 8 bits back. Fwd-8 compresses only the forward direction. Long prompts and many users gain the most, because their messages are large. Short prompts at low load gain little. The paper reports every setting.
+The chart shows the speedup in median time per output token (TPOT) on LongBench. Riptide-6/8 means 6 bits forward and 8 bits return. Fwd-8 compresses only the forward direction. Long prompts and many users gain the most because their messages are large. Short prompts at low concurrency show minimal gains. Full results across all settings appear in the paper.
+
+The paper calls the three hardware setups H1, H2, and H3:
+
+| Name in the paper | GPU | GPU memory | Network |
+|:---:|---|---|---|
+| H1 | NVIDIA RTX A6000 | 48 GB | RoCE |
+| H2 | NVIDIA A100 | 40 GB | HDR 200 InfiniBand |
+| H3 | NVIDIA H100 | 80 GB | HDR 200 InfiniBand |
 
 ## How it works
 
-**Riptide, the codec**, applies a Hadamard rotation and then quantizes each token to 8 or 6 bits.
-- The forward and return directions have separate precisions.
-- On the attention side, encoding runs inside the residual-add and RMSNorm kernel.
-- The inverse rotation is folded once into the router and expert weights, so the precision can change between steps without reloading weights.
+<p align="center">
+  <img src="assets/overview.png" width="100%" alt="(a) Eight numbered steps in one MoE layer. The attention GPU encodes the activation in one fused kernel and sends it. The FFN GPU decodes it, runs the router and the experts, encodes the output and sends it back. The attention GPU decodes the output and passes it to the next layer. The rate controller runs on the CPU of the attention node and sends its mode to both workers. (b) It picks one pair of forward and return bit widths for every step.">
+</p>
 
-**The rate controller** learns which pair of precisions is fastest for each kind of step. It keeps the average calibrated quality cost within a budget that you can set. The default budget is 0.11.
+**Riptide, the codec**, compresses both directions. The numbers match part (a) of the figure.
 
-## Try the codec on one GPU
+| Step | What happens |
+|:---:|---|
+| ① | **Encode on the attention GPU.** One kernel adds the residual, applies RMSNorm, rotates the values with a Hadamard transform, quantizes them to 8 or 6 bits, and packs them into the send buffer. |
+| ② | **Send forward.** The packed values and one scale per token cross the network. |
+| ③ | **Receive.** The message arrives in the receive buffer of the FFN GPU. |
+| ④ | **Decode.** The FFN GPU unpacks the values and multiplies them by the scale. The values stay rotated. |
+| ⑤ | **Run the router and the experts.** The router selects the top-k experts for each token (k = 2 for Mixtral-8x7B), and their outputs are summed. Because the inverse rotation is folded into the weights once at load time, precision can change between steps without reloading weights. |
+| ⑥ | **Encode the output.** The summed output is rotated, quantized, and packed. The return direction has its own precision. |
+| ⑦ | **Send the return message.** The packed output returns to the attention GPU. |
+| ⑧ | **Decode and continue.** One kernel unpacks the output, rotates it back, adds the residual, and applies the next RMSNorm. The result goes to attention in the next layer. |
 
-This demo encodes and decodes random activations with the Riptide kernels. It needs a clone of this repository, one GPU, PyTorch and Triton, but no Slurm and no model.
+**The rate controller** runs on the CPU of the attention node. A mode is one pair of forward and return precisions. The controller learns the fastest mode for each step type and size online and sends the selected mode to the attention and FFN workers. It keeps the average calibrated quality cost within a budget that you can set. The default quality budget is 0.11.
+
+## Demo
+
+### Try the Riptide codec on one GPU
+
+This demo shows how to encode and decode random activations with the Riptide kernels. It requires one GPU, PyTorch, and Triton (no Slurm or model needed). Tested with PyTorch 2.11.0 and Triton 3.6.0, both included in the vLLM container from [Quick start](#quick-start).
 
 ```bash
 python3 examples/codec_demo.py
 ```
 
-```text
-1024 tokens, hidden size 2048, random normal activations
-BF16   4,194,304 bytes
-INT8   2,101,248 bytes   0.501 of BF16   relative error 0.84 %
-INT6   1,576,960 bytes   0.376 of BF16   relative error 3.39 %
-```
+Results for 1,024 tokens with hidden size 2,048 and random normal activations:
 
-We ran it in the vLLM container of the Quick start, which has PyTorch 2.11.0 and Triton 3.6.0.
+| Format | Size (bytes) | Size relative to BF16 | Relative error |
+|:---|---:|---:|---:|
+| BF16 | 4,194,304 | 1.000 | – |
+| INT8 | 2,101,248 | 0.501 | 0.84% |
+| INT6 | 1,576,960 | 0.376 | 3.39% |
 
 ## Quick start
 
-**You need**
-- a Slurm cluster with [Apptainer](https://apptainer.org)
-- two nodes with NVIDIA GPUs, connected by InfiniBand or RoCE
+### Prerequisites
+
+- A Slurm cluster with [Apptainer](https://apptainer.org)
+- Two nodes with NVIDIA GPUs, connected by InfiniBand or RoCE
 
 ### 1. Get the code
 
@@ -72,7 +103,7 @@ cd tangra
 
 ### 2. Choose where to install
 
-Pick a directory that both nodes can read. It needs about 50 GB for the container, its download cache and the model.
+Pick a directory that both nodes can read. It needs about 50 GB for the container, its download cache, and the model.
 
 ```bash
 export PROJ=/path/to/your/project
@@ -113,7 +144,7 @@ Use this command if your nodes are connected by RoCE. Set your interface and dev
 TANGRA_SITE_PROFILE=h1 CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
 ```
 
-Use this command if your nodes are connected by InfiniBand. This release was tested on RoCE.
+Use this command if your nodes are connected by InfiniBand. It uses the default network settings (`AFD_TRANSPORT=ib`), which expect an `ib0` interface:
 
 ```bash
 CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
@@ -121,7 +152,7 @@ CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
 
 For more GPUs per node, see [docs/LAUNCH.md](docs/LAUNCH.md).
 
-The job starts an attention server on one node and an FFN server on the other. It sends one request, prints the reply and stops. The reply of a test run, shortened:
+The job starts an attention server on one node and an FFN server on the other. It sends one request, prints the reply, and stops. The reply of a test run, shortened:
 
 ```text
 {"object":"text_completion", ... "text":" Paris.\nThe currency of France is the Euro.\nThe languages spoken in", ... "usage":{"prompt_tokens":5,"total_tokens":21,"completion_tokens":16, ...
@@ -137,7 +168,7 @@ On RoCE, add `TANGRA_SITE_PROFILE=h1` to this command and to every later `sbatch
 CONFIG=bf16 sbatch examples/afd_serve_2node.sbatch
 ```
 
-## Serve your own prompts
+### Serve your own prompts
 
 `KEEP_RUNNING=1` keeps the servers up until the job's time limit. On RoCE, add `TANGRA_SITE_PROFILE=h1` as above.
 
@@ -154,9 +185,9 @@ curl http://<address>:8000/v1/completions -H 'Content-Type: application/json' \
 
 Stop the servers with `scancel <job id>`.
 
-## Use another model
+### Use another model
 
-Download the model as in step 5. Then set its folder and its key, and any extra flags from the table:
+Download the model as in step 5. Then set its folder, its key, and any extra flags from the table:
 
 ```bash
 export AFD_MODEL_PATH=$(ls -d $PROJ/hf_cache/hub/models--Qwen--Qwen3-30B-A3B/snapshots/*/) AFD_MODEL_KEY=qwen3_30b
@@ -173,7 +204,7 @@ CONFIG=tangra sbatch examples/afd_serve_2node.sbatch
 
 The last three models do not fit on one 48 GB GPU per node. Set a larger layout as in [docs/LAUNCH.md](docs/LAUNCH.md).
 
-DeepSeek-MoE-16B needs a corrected copy of its tokenizer, because the container's version of Transformers drops the spaces. With `AFD_MODEL_PATH` set to the model:
+DeepSeek-MoE-16B needs a corrected copy of its tokenizer because the container's version of Transformers drops the spaces. With `AFD_MODEL_PATH` set to the model:
 
 ```bash
 mkdir -p $PROJ/ds16b_tokenizer && cp $AFD_MODEL_PATH/tokenizer*.json $PROJ/ds16b_tokenizer/
@@ -181,22 +212,26 @@ sed -i 's/LlamaTokenizerFast/PreTrainedTokenizerFast/' $PROJ/ds16b_tokenizer/tok
 export AFD_EXTRA_ARGS="--tokenizer $PROJ/ds16b_tokenizer"
 ```
 
-## Choose a method
+## Options
 
-| I want to | `CONFIG` | Sent forward / back |
+### Choose a method
+
+| I want to | `CONFIG` | Forward / return |
 |---|---|---|
-| Let Tangra choose at every step | `tangra` | rotated BF16, 8/8, 6/8 or 6/6 |
+| Let Tangra choose at every step | `tangra` | rotated BF16, 8/8, 6/8, or 6/6 |
 | Compress the most | `rip66` | INT6 / INT6 |
-| Compress more on the way forward | `rip68` | INT6 / INT8 |
+| Compress the forward direction more | `rip68` | INT6 / INT8 |
 | Compress with the smallest quality change | `rip88` | INT8 / INT8 |
 | Run without compression | `bf16` | BF16 / BF16 |
 
-To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget.
+Rotated BF16 is Tangra's uncompressed 16/16 mode. It uses the same folded weights as 8/8, 6/8, and 6/6, while `bf16` runs the original model without rotation.
+
+To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget. The controller writes every decision to `rc_decisions.csv` in the results folder.
 
 <details>
 <summary>Baselines and ablation variants from the paper</summary>
 
-| Method | `CONFIG` | Sent forward / back |
+| Method | `CONFIG` | Forward / return |
 |---|---|---|
 | Fwd-8 | `fwd8` | INT8 with Riptide's forward codec / BF16 |
 | DeepEP-8 | `dfp8f` | FP8 with DeepEP's codec / BF16. Needs an FP8 GPU such as H100 |
@@ -206,13 +241,13 @@ To change the quality budget, use `CONFIG=rc_b<B>`, where `<B>` is the budget.
 
 </details>
 
-## Main options
+### Main options
 
 Set these as environment variables before `sbatch`.
 
 | Variable | What it does | Default |
 |---|---|---|
-| `PROJ` | Folder with the container, afd-plugin and the models | none, required |
+| `PROJ` | Folder with the container, afd-plugin, and the models | none, required |
 | `CONFIG` | Compression method, from the tables above | `rip88` |
 | `KEEP_RUNNING` | `1` keeps the servers up after the first request | `0` |
 | `AFD_ATTN_DP`, `AFD_ATTN_TP` | Attention GPUs = DP × TP | `1`, `1` |
@@ -231,38 +266,14 @@ Set these as environment variables before `sbatch`.
 
 The quality budget is part of `CONFIG`: `tangra` uses 0.11, and `rc_b0.25` uses 0.25. More settings are in [docs/SETUP.md](docs/SETUP.md) and [docs/INTEGRATION.md](docs/INTEGRATION.md).
 
-## Reproduce the paper
-
-This repository has the servers, the codec and the controller. It does not include everything needed to repeat the paper's measurements; each part below says what is missing.
-
-**Latency and throughput.** Start each method with the server settings of the paper:
-
-```bash
-export AFD_EXTRA_ARGS="--no-enable-prefix-caching --max-num-batched-tokens 2048" AFD_FFN_WS_LOCK=1
-KEEP_RUNNING=1 CONFIG=bf16 sbatch examples/afd_serve_2node.sbatch
-```
-
-If you already set `AFD_EXTRA_ARGS` for your model, add these flags to it. Some H100 runs used 8192 instead of 2048. Missing: the scripts and prompt files that send the load and compute the results.
-
-**Controller.** Use the same settings with a controller `CONFIG`: `tangra`, `rc_b<B>` for budget `<B>`, or `rc_m0` to `rc_m3` for one fixed mode. Every decision is written to `rc_decisions.csv` in the results folder.
-
-```bash
-KEEP_RUNNING=1 CONFIG=rc_b0.25 sbatch examples/afd_serve_2node.sbatch
-```
-
-Missing: the changing-load and trace-replay clients, and the analysis scripts.
-
-**Perplexity.** The perplexity scripts are not included yet. The measured costs that the controller uses are in `configs/controller/rc_quality_l0_v1.env`.
-
 ## Supported setups
 
 | | |
 |---|---|
 | **Models** | DeepSeek-V2-Lite, DeepSeek-MoE-16B, Qwen3-30B-A3B, Qwen3.6-35B-A3B, Mixtral-8x7B |
-| **Hardware in the paper** | RTX A6000 with RoCE, A100 with InfiniBand, H100 with InfiniBand |
+| **Hardware in the paper** | H1, H2, and H3, listed under [Results](#results) |
 | **Software** | vLLM 0.26.0 container, afd-plugin at commit 205bd77, Apptainer 1.3.6 |
 | **Layouts** | One node for attention and one for FFN, with at least as many attention GPUs as FFN GPUs |
-| **Tested with this release** | DeepSeek-V2-Lite on two nodes with one RTX A6000 each and RoCE. For every `CONFIG` except `dfp8f` and `dfp8b` (DeepEP), the servers start, the replies are readable and the message sizes are correct |
 
 On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. The paper's H100 runs used it.
 
@@ -270,7 +281,7 @@ On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. 
 
 | Problem | Fix |
 |---|---|
-| The job prints `Device "ib0" does not exist` and an empty `NODE0_IB=` | The node has no InfiniBand interface. On RoCE, set `TANGRA_SITE_PROFILE=h1`. The message still appears, and the line `site profile h1: addresses ...` follows it |
+| The job prints `Device "ib0" does not exist` and an empty `NODE0_IB=` | The node has no InfiniBand interface. On RoCE, set `TANGRA_SITE_PROFILE=h1`. The warning is then harmless. Confirm that the line `site profile h1: addresses ...` follows it |
 | A port is already in use | Another job on the node uses port 8000 or 29600. Set `HTTP_PORT` and `AFD_PORT` to other values |
 | The job leaves no output | Run `scripts/setup.sh`, which creates the `logs/` folder, or create it yourself |
 | `scripts/setup.sh` stops with `mksquashfs command failed: exit status 137` | The packing step ran out of memory. Run the script on a machine that allows you more memory |
@@ -285,20 +296,20 @@ On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. 
 
 | Path | Contents |
 |---|---|
-| `tangra/codec/` | Riptide kernels, a transfer benchmark and GPU tests |
+| `tangra/codec/` | Riptide kernels, a transfer benchmark, and GPU tests |
 | `tangra/controller/` | The rate controller |
-| `tangra/afd/` | Patches for vLLM and afd-plugin, Mixtral support and the DeepEP baseline |
+| `tangra/afd/` | Patches for vLLM and afd-plugin, Mixtral support, and the DeepEP baseline |
 | `tangra/launcher/` | Launch helpers and the `CONFIG` presets |
-| `configs/` | Calibrated quality costs, site profiles and container files |
+| `configs/` | Calibrated quality costs, site profiles, and container files |
 | `examples/` | The two-node example and the one-GPU codec demo |
 | `scripts/` | Setup and check scripts |
 | `tests/checks/` | Checks that need no GPU |
-| `docs/` | Setup, launch and integration guides, and third-party licenses |
+| `docs/` | Setup, launch, and integration guides, and third-party licenses |
 
 ## Citation
 
 ```bibtex
-@article{umeike2026tangra,
+@misc{umeike2026tangra,
   title  = {Tangra: Adaptive Bidirectional Activation Compression for Attention--FFN Disaggregated MoE Serving},
   author = {Umeike, Johnson and Song, Lindsey and Sharma, Shubh and Asgari, Bahar},
   year   = {2026}
@@ -307,4 +318,8 @@ On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. 
 
 ## License
 
-Tangra is released under the [Apache License 2.0](LICENSE). Copyright 2026 The Tangra Authors. Code from vLLM, afd-plugin and DeepEP keeps its original notices. See [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+Tangra is released under the [Apache License 2.0](LICENSE). Copyright 2026 The Tangra Authors. Code from vLLM, afd-plugin, and DeepEP keeps its original notices. See [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+
+## Acknowledgement
+
+Tangra builds on [vLLM](https://github.com/vllm-project/vllm) and [afd-plugin](https://github.com/vllm-project/afd-plugin). The DeepEP baselines use code from [DeepEP](https://github.com/deepseek-ai/DeepEP). Riptide's use of rotation and weight folding is inspired by [QuaRot](https://arxiv.org/abs/2404.00456), [SpinQuant](https://arxiv.org/abs/2405.16406), and [SliceGPT](https://arxiv.org/abs/2401.15024).

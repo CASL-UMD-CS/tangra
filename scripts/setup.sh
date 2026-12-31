@@ -13,6 +13,11 @@ AFD_COMMIT=205bd770113aee7c9c098c55068ca2ce7c766d9c
 command -v apptainer >/dev/null || { echo "Apptainer was not found. Install or load it first." >&2; exit 1; }
 mkdir -p "$PROJ/containers" "$PROJ/hf_cache" "$ROOT/logs"
 
+# The download cache would go to the home directory by default. The container is unpacked in APPTAINER_TMPDIR (default /tmp):
+# use a local disk, because some network file systems reject file names in the container.
+export APPTAINER_CACHEDIR=${APPTAINER_CACHEDIR:-$PROJ/apptainer_cache}
+mkdir -p "$APPTAINER_CACHEDIR"
+
 echo "[1/3] vLLM container"
 [ -f "$SIF" ] || apptainer pull "$SIF" docker://vllm/vllm-openai:v0.26.0
 
@@ -27,4 +32,4 @@ apptainer exec --bind "$PROJ:$PROJ" "$SIF" env SETUPTOOLS_SCM_PRETEND_VERSION_FO
 sed "1s|.*|#!$VENV/bin/python3|" "$ROOT/configs/container/vllm-cli-wrapper" > "$VENV/bin/vllm"
 chmod +x "$VENV/bin/vllm"
 
-echo "Setup finished in $PROJ"
+echo "Setup finished in $PROJ. You can delete the download cache: $APPTAINER_CACHEDIR"

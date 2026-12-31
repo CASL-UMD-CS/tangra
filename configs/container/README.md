@@ -19,8 +19,11 @@ The custom `--config` (a copy of the system `apptainer.conf` with
 (use all available) can exceed a per-user process limit, and the pull then
 fails with `mksquashfs: Failed to create thread`.
 
-Point `APPTAINER_CACHEDIR` / `APPTAINER_TMPDIR` under `$PROJ`: the defaults land
-in `$HOME`, which may be too small for the image.
+Point `APPTAINER_CACHEDIR` under `$PROJ` (`scripts/setup.sh` does): the default is
+in `$HOME`, which may be too small for the image. The image is unpacked in
+`APPTAINER_TMPDIR` (default `/tmp`). Use a local disk for it: some network file
+systems reject file names that contain `:`, and the pull then fails with
+`invalid argument`.
 
 ## venv
 

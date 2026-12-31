@@ -6,9 +6,8 @@
   RoCE interface.
 - **Transport:** `AFD_TRANSPORT=ib` (default) uses InfiniBand verbs; `AFD_TRANSPORT=eth` uses NCCL sockets over Ethernet
   (`NCCL_IB_DISABLE=1`).
-- **`afd_launch_pair`** (`tangra/launcher/lib_afd_common.sh`) starts one pair with 2 GPUs per role (DP1 x TP2). Other layouts
-  (4A1F, 4A2F with attention DP, 4A4F) go through `afd_launch_topo` (`tangra/launcher/lib_afd_topo.sh`) with
-  `AFD_{ATTN,FFN}_{DP,TP}`.
+- **`afd_launch_topo`** (`tangra/launcher/lib_afd_topo.sh`), used by the example, starts any supported layout, set with
+  `AFD_{ATTN,FFN}_{DP,TP}`. **`afd_launch_pair`** (`tangra/launcher/lib_afd_common.sh`) starts 2 GPUs per role (DP1 x TP2).
 - **Unsupported:** DP > 1 together with TP > 1 in one role is rejected by the plugin.
 
 ## Example
@@ -20,12 +19,25 @@ export AFD_MODEL_PATH=$PROJ/hf_cache/hub/models--deepseek-ai--DeepSeek-V2-Lite/s
 CONFIG=rip88 sbatch --account=<acct> --partition=<gpu partition> examples/afd_serve_2node.sbatch
 ```
 - **Before the first `sbatch`:** `mkdir -p logs` (the script's `--output` directory; Slurm does not create it).
-- **Layout:** 2 GPUs per node by default. Set any of `AFD_{ATTN,FFN}_{DP,TP}` for another layout and match `--gres`; unset ones keep
-  the defaults DP1, TP2. One GPU per node: `AFD_ATTN_DP=1 AFD_ATTN_TP=1 AFD_FFN_DP=1 AFD_FFN_TP=1` and `--gres=gpu:1`.
 - **Ports:** `HTTP_PORT` (default 8000) and `AFD_PORT` (default 29600). Change them if another job on the same nodes uses them.
-- **Resources:** the script asks for 32 CPUs per node and sets no `--mem`. DeepSeek-V2-Lite with one GPU per node also started with
-  4 CPUs and 9 GB of host memory per node.
+- **Resources:** the script asks for 4 CPUs and 16 GB of host memory per node, enough for DeepSeek-V2-Lite with one GPU per node
+  (it also ran with 9 GB). Raise them with `--cpus-per-task` and `--mem` for more GPUs or larger models.
 - **Tested in this release:** see `README.md`, "Supported setups".
+
+## Larger layouts
+The default is one attention GPU and one FFN GPU. Set the number of GPUs of each role as DP x TP, and request the larger number per
+node with `--gres`. Two GPUs per node, both roles with TP2:
+```
+export AFD_ATTN_TP=2 AFD_FFN_TP=2
+CONFIG=tangra sbatch --gres=gpu:2 --cpus-per-task=8 --mem=32G examples/afd_serve_2node.sbatch
+```
+Four GPUs per node, e.g. for Mixtral-8x7B, whose experts take about 90 GB:
+```
+export AFD_ATTN_TP=4 AFD_FFN_TP=4
+CONFIG=tangra sbatch --gres=gpu:4 --cpus-per-task=16 --mem=64G examples/afd_serve_2node.sbatch
+```
+- In one role, use DP or TP, not both. There must be at least as many attention GPUs as FFN GPUs.
+- These layouts were used in the paper but were not run again for this release. The CPU and memory values are starting points.
 
 ## Configs (`tangra/launcher/lib_presets.sh`, `preset_apply`)
 - `bf16`: no codec.

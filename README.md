@@ -5,6 +5,11 @@
 <p align="center">Johnson Umeike, Lindsey Song, Shubh Sharma, Bahar Asgari</p>
 
 <p align="center">
+  <a href="https://arxiv.org/abs/2612.50965"><b>Paper</b></a> |
+  <a href="https://jumeike.github.io/tangra/"><b>Project page</b></a>
+</p>
+
+<p align="center">
   <a href="#results">Results</a> |
   <a href="#how-it-works">How it works</a> |
   <a href="#demo">Demo</a> |
@@ -27,7 +32,7 @@ Tangra has two components:
 
 The animation traces one token through a single MoE layer at 6 bits forward and 8 bits return, using a synthetic 16-value example. Reported byte counts correspond to Mixtral-8x7B (hidden size 4,096).
 
-- **Up to 2.17× faster** median time per output token than uncompressed BF16.
+- **Up to 2.2× faster** median time per output token than uncompressed BF16.
 - **Up to 2.03× higher** output-token throughput.
 - **No retraining.** Tangra works with the released model weights.
 - **No vLLM fork.** Tangra patches vLLM 0.26.0 and [afd-plugin](https://github.com/vllm-project/afd-plugin) when they load, and does not modify their files.
@@ -314,7 +319,11 @@ On H100, set `TANGRA_SITE_PROFILE=h3` if the servers hang or crash at start-up. 
 @misc{umeike2026tangra,
   title  = {Tangra: Adaptive Bidirectional Activation Compression for Attention--FFN Disaggregated MoE Serving},
   author = {Umeike, Johnson and Song, Lindsey and Sharma, Shubh and Asgari, Bahar},
-  year   = {2026}
+  year   = {2026},
+  eprint = {2612.50965},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.DC},
+  url    = {https://arxiv.org/abs/2612.50965}
 }
 ```
 
